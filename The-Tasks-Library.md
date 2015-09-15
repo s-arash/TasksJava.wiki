@@ -1,5 +1,5 @@
-###Introduction
-So, we all know that we need to write asynchronous code for one reason or another (responsive UI, scalability of server side code, etc.). Consider a synchronous piece of code like this:
+###Introduction to the Tasks Library (v0.2)
+So, we all know that we need to write asynchronous code for one reason or another (responsive UI, scalability of server side code, you name it). Consider a synchronous piece of code like this:
 ```java
 private String getStuff(String name) throws IOException{
     String id = getPersonId(name);
@@ -64,15 +64,11 @@ This time it doesn't look so nice, does it? What if we could write code that loo
 ```java
     private Task<String> getPictureAsync(String name) {
         return getPersonIdAsync(name)
-                .then(id -> {
-                    return downloadPersonImageAsync(id);
-                })
+                .then(id -> downloadPersonImageAsync(id))
                 .then(image -> {
                     final String imagePath = makeImagePath(name);
                     return SaveToDiskAsync(image, imagePath)
-                            .thenSync(_ -> {
-                                return imagePath;
-                            });
+                            .thenSync(__ -> return imagePath);
                 });
     }
 ```
@@ -96,9 +92,7 @@ public <U> Task<U> then(Function<T, Task<U>> continuation)
 As you have seen, this method makes it quite easy to chain async operations and create new ones. Here is how it works. When you write
 ```java
 getPersonIdAsync(name)
-    .then(id -> {
-        return downloadPersonImageAsync(id);
-    })
+    .then(id -> downloadPersonImageAsync(id))
 ```
 The then method takes a piece of code (in the form of a lambda here), which is called a *continuation*, and when the runs when the original Task completes successfully, passing the result of the original Task to it as the parameter. The continuation in turn returns another Task, so then() gives you a Task object which effectively has the same result as the Task returned by the continuation.
 
@@ -177,29 +171,29 @@ Again, all these methods have synchronous siblings for convenience.
 In addition to using Task's methods for composing tasks, you can ask questions from a `Task<T>` object. A Task object can be in one of three states:
 ```java
     public enum State {
-        NotCompleted,
-        CompletedSuccessfully,
-        CompletedInError,
+        NotDone,
+        Succeeded,
+        Failed,
     }
 ```
 
 
-The states are pretty self-explanatory, so I won't bloviate too much about them. You can get the (current) state of a `Task<T>` object by calling its `getState()` method. 
+The states are pretty self explanatory, so I won't bloviate too much about them. You can get the (current) state of a `Task<T>` object by calling its `getState()` method. 
 
-You can also get the result of a Task object. The `result()` method returns the result of a `Task<T>` object. But what if the task object isn't done yet, or what if it has CompletedInError? This method has quite a bit of functionality built in, so in case of the task not being done yet, it blocks until a result is provided. And in case of a task that is `CompletedInError`, it throws the exception. 
+You can also get the result of a Task object. The `result()` method returns the result of a `Task<T>` object. But what if the task object isn't done yet, or what if it has Failed? This method has quite a bit of functionality built in, so in the case of a task not being done yet, it blocks until a result is provided. And in case of a task that is `Failed`, it throws the exception. 
 
-There is also a `getException()` method, this method always returns immediately, meaning that it won't block execution waiting for the task to complete, so in case of a task that is not done yet, or a task that `CompletedSuccessfully`, it returns null.
+There is also a `getException()` method, this method always returns immediately, meaning that it won't block execution waiting for the task to complete, so in case of a task that is not done yet, or a task that `Succeeded`, it returns null.
 
 
 ###Executors and threading
-This is a freaking async library, so I can't leave without talking about threading. 
+This is a freaking async library, so I am oficially obligated to talk about threading. 
 
-When you write a piece of async code, sometimes you want to control where the continuations run, you can't just let them run wherever the heck they feel like it. Case in point: UI code.
+When you write a piece of async code, sometimes you want to control where (on which thread) the continuations run, you can't just let them run wherever the heck they feel like it. Case in point: UI code.
 ```java
     private void uiExample() {
         getBalanceAsync()
                 .thenSync(balance -> {
-                    mTxt.setText(String.format("Your balance: %d", balance));
+                    txtBalance.setText(String.format("Your balance: %d", balance));
                 });
     }
 ```
@@ -212,7 +206,7 @@ The Tasks library has the concept of continuation executors. The continuation ex
         getBalanceAsync()
                 .continueOn(TaskUtils.toExecutor(MyActivity.this))
                 .thenSync(balance -> {
-                    mTxt.setText(String.format("Your balance: %d", balance));
+                    txtBalance.setText(String.format("Your balance: %d", balance));
                 });
     }
 ```
@@ -281,7 +275,7 @@ Ok, while we are having fun, how about this scenario: after a while, you realize
         final Task<WeatherInfo> tb = getFromBeInformedAsync();
 
         return Task.whenAll(Task.whenAny(ta, Task.delay(5000)), Task.whenAnySucceeds(ta, tb)).thenSync(__ -> {
-            return (ta.getState() == Task.State.CompletedSuccessfully) ? ta.result() : tb.result();
+            return (ta.getState() == Task.State.Succeeded) ? ta.result() : tb.result();
         });
     }
 ```
@@ -292,24 +286,29 @@ As you have wisely realized on your own, `whenAll()`, returns a Task that comple
 ###Composing is great, how do I create Tasks in the first place?
 So far, I have explained how to compose and combine task objects, but I always assumed that you could get your async operations as `Task` objects to begin with. But how do you do that? I mean, libraries don't use Tasks for their async operations. They usually take callback parameters instead.
 
-To create Tasks from nothing, there is the `TaskManualCompletion<T>` class. At the beginning of this documentation, we assumed that we had callback returning methods, for example for getting a person's id:
+####TaskBuilder
+To create Tasks from nothing, there is the `TaskBuilder<T>` class. At the beginning of this documentation, we assumed that we had callback returning methods, for example for getting a person's id:
 ```java
 void asyncGetPersonId(String name, Callback<String> callback)
 ```
 Then to introduce the Tasks library, we assumed that we had a Task returning version of it. Let's now implement this Task returning version.
 ```java
     private Task<String> getPersonIdAsync(String name) {
-        final TaskManualCompletion<String> tmc = new TaskManualCompletion<>();
+        final TaskBuilder<String> taskBuilder = new TaskBuilder<>();
         asyncDownloadPersonImage(name, new Callback<String>(){
             @Override
-            public void call(String result) { tmc.setResult(result); }
+            public void call(String result) { taskBuilder.setResult(result); }
 
             @Override
-            public void error(Exception exception) { tmc.setException(exception); }
+            public void error(Exception exception) { taskBuilder.setException(exception); }
         });
-        return tmc.getTask();
+        return taskBuilder.getTask();
     }
 ```
-The `TaskManualCompletion<T>` class is the way you can make `Task<T>` objects when you want to bring other, more pedestrian approaches to asynchrony to the world of Tasks. You can either say the Task was completed with a result by calling `TaskManualCompletion`'s `setResult()` method, or that the Task failed by calling `setException()` method on `TaskManualCompletion`. And of course you get the Task object by calling `getTask()`.
+The `TaskBuilder<T>` class is the way you can make `Task<T>` objects when you want to bring other, more pedestrian approaches to asynchrony to the world of Tasks. You can either say the Task was completed with a result by calling `TaskBuilder`'s `setResult()` method, or that the Task failed by calling `setException()` method on `TaskBuilder`. And of course you get the Task object by calling `getTask()`.
 
-There is one more thing worth mentioning on the subject. The [RxJava](https://github.com/ReactiveX/RxJava/wiki) library, which is a library for [reactive programming](http://en.wikipedia.org/wiki/Reactive_programming) that is gaining popularity (I think), has the type `Observable<T>`. If you take `Task<T>` to be the async version of T, one way of thinking about observables is to take `Observable<T>` as the async version of `Iterable<T>`. In the Tasks library, there is a class called `TaskRx`. It has two static methods for converting Observable objects to Task objects and vice versa. So, if the library you use produces Observables (like [Retrofit](http://square.github.io/retrofit/)) or you use RxJava yourself, you can easily go back and forth between them.
+####Futures
+Java has a (pretty terse) built in library for working with futures, based on its [`Future<T>`](http://docs.oracle.com/javase/7/docs/api/java/util/concurrent/Future.html) interface; which isn't all that well designed if you ask me. Anyhow, it is possible to convert `Task`s to Java's `Future`s and vice versa using `Task` class' (Task class's? Task classss?) static `fromFuture()` and non-static `toFuture()` methods. Just beware that using these methods, especially `fromFuture()` isn't without caveats (Did I mention `Future<T>` wasn't well designed?). You can take a look at these methods' javadoc for more information.
+
+####Rx
+There is one more thing worth mentioning on the subject. The [RxJava](https://github.com/ReactiveX/RxJava/wiki) library, which is a library for [reactive programming](http://en.wikipedia.org/wiki/Reactive_programming) that is gaining popularity (I think), has the type `Observable<T>`. If you take `Task<T>` to be the async version of T, one way of thinking about observables is to take `Observable<T>` as the async version of `Iterable<T>`. The Tasks library has a sibling library called TasksRx, in that library there is a class called `TaskRx`. It has two static methods for converting Observable objects to Task objects and vice versa. So, if the library you use produces Observables (like [Retrofit](http://square.github.io/retrofit/)) or you use RxJava yourself, you can easily use `Task`s and `Observable`s together and go back and forth between them.
